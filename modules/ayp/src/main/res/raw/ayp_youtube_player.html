@@ -759,7 +759,10 @@
     timerId = setInterval(function() {
       if (player && typeof player.getCurrentTime === 'function' && YouTubePlayerBridge) {
         YouTubePlayerBridge.sendVideoCurrentTime(player.getCurrentTime());
-        YouTubePlayerBridge.sendVideoLoadedFraction(player.getVideoLoadedFraction());
+        var fraction = player.getVideoLoadedFraction();
+        if (typeof fraction === 'number' && isFinite(fraction)) {
+          YouTubePlayerBridge.sendVideoLoadedFraction(String(fraction));
+        }
         if (typeof player.getDuration === 'function') {
           var dur = player.getDuration();
           if (dur && dur > 0 && Math.abs(dur - lastSentDuration) > 0.5) {

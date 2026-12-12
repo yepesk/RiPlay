@@ -170,8 +170,10 @@ import it.fast4x.riplay.services.playback.common.EndOfSongAction
 import it.fast4x.riplay.services.playback.common.STREAM_RECOVERY_BREAKER_MS
 import it.fast4x.riplay.services.playback.common.STREAM_RECOVERY_READY_TIMEOUT_MS
 import it.fast4x.riplay.services.playback.common.NativeUaFallbackState
+import it.fast4x.riplay.services.playback.common.OnlinePositionProgress
 import it.fast4x.riplay.services.playback.common.keepStreamBlockedError
 import it.fast4x.riplay.services.playback.common.StreamRecoveryState
+import it.fast4x.riplay.services.playback.common.classifyOnlinePositionProgress
 import it.fast4x.riplay.services.playback.common.decideNativeUaFallback
 import it.fast4x.riplay.services.playback.common.decideStreamRecovery
 import it.fast4x.riplay.services.playback.common.evaluateEndOfSongAction
@@ -654,6 +656,7 @@ class PlayerService : MediaLibraryService(),
     // Watchdog anti-stallo del motore online
     private var lastProgressSecond = -1f
     private var lastProgressAtMs = 0L
+    @Volatile private var lastYouTubeReportedState = PlayerConstants.PlayerState.UNKNOWN
 
     // ═══ FIX "IL BRANO TORNA INDIETRO / RIPARTE DA CAPO" (brani online) ═══
     // Posizione massima effettivamente raggiunta dal brano online corrente.
@@ -2983,6 +2986,8 @@ class PlayerService : MediaLibraryService(),
             ) {
                 Timber.d("PlayerService onStateChange: $state")
 
+                if (youTubePlayer !== _internalYouTubePlayer.value) return
+                lastYouTubeReportedState = state
                 if (currentSong.value?.isLocal == true) return
                 //Timber.d("PlayerService onlinePlayerView: onStateChange $state")
                 //unstartedWatchdogJob?.cancel()
@@ -3013,12 +3018,15 @@ class PlayerService : MediaLibraryService(),
                         schedulePreloadNextTrack(1200L)
 
                         // ── Connettività: il motore online è davvero ripartito,
-                        //    chiudiamo qualunque ciclo di pausa/ripresa o recovery ──
-                        if (pausedForConnectivity || onlineRecoveryLevel > 0 || resumeDesiredAfterConnectivity) {
-                            Timber.i("PlayerService Connettività: PLAYING ricevuto, reset completo dello stato di recovery")
+                        //    chiudiamo qualunque ciclo di pausa/ripresa ──
+                        if (pausedForConnectivity || resumeDesiredAfterConnectivity) {
+                            Timber.i("PlayerService Connettività: PLAYING ricevuto, reset stato pausa/ripresa")
                             pausedForConnectivity = false
                             resumeDesiredAfterConnectivity = false
-                            resetOnlineRecoveryState("onStateChange PLAYING")
+                            if (onlineRecoveryLevel == 0) {
+                                lastProgressSecond = -1f
+                                lastProgressAtMs = System.currentTimeMillis()
+                            }
                         }
 
                         hybridPlayer.youtubePlayWhenReady = true// Non invia a AYP il comando di play perchè il load invoca già il play
@@ -3857,6 +3865,7 @@ class PlayerService : MediaLibraryService(),
         resumeDesiredAfterConnectivity = false
         clearUserPauseIntent() // anche una vecchia intenzione di pausa non deve sopravvivere al cambio traccia
         resetOnlineRecoveryState("onMediaItemTransition")
+        lastYouTubeReportedState = PlayerConstants.PlayerState.UNKNOWN
         if (nativeUaFallbackState.fallbackVideoId != null && nativeUaFallbackState.fallbackVideoId != mediaItem.mediaId)
             nativeUaFallbackState = nativeUaFallbackState.copy(fallbackVideoId = null) // il fallback UA vale per un solo video
 
@@ -5238,11 +5247,35 @@ class PlayerService : MediaLibraryService(),
     private fun evaluateOnlineStall() {
         val now = System.currentTimeMillis()
 
-        // 1. Aggiorniamo la traccia dell'avanzamento della posizione webview
+        // Count only real forward movement; seek events and timer jitter must not
+        // erase an in-flight recovery stage.
         val second = _currentSecond.value
-        if (second != lastProgressSecond) {
+        if (lastProgressSecond < 0f && second.isFinite() && second >= 0f) {
             lastProgressSecond = second
             lastProgressAtMs = now
+        } else {
+            when (
+                classifyOnlinePositionProgress(
+                    previousSecond = lastProgressSecond,
+                    currentSecond = second,
+                    isPlaying = lastYouTubeReportedState == PlayerConstants.PlayerState.PLAYING,
+                )
+            ) {
+                OnlinePositionProgress.FORWARD -> {
+                    lastProgressSecond = second
+                    lastProgressAtMs = now
+                    if (onlineRecoveryLevel != 0) {
+                        resetOnlineRecoveryState("forward playback progress")
+                    }
+                }
+
+                OnlinePositionProgress.DISCONTINUITY -> {
+                    lastProgressSecond = second
+                    lastProgressAtMs = now
+                }
+
+                OnlinePositionProgress.NONE -> Unit
+            }
         }
 
         if (isCastDrivingPlayback()) return
@@ -5277,11 +5310,7 @@ class PlayerService : MediaLibraryService(),
         if (duration > 0f && second >= duration - 4f) return
 
         val stalledFor = now - lastProgressAtMs
-        if (stalledFor < ONLINE_STALL_THRESHOLD_MS) {
-            // Stiamo avanzando normalmente: azzera la catena di escalation
-            if (onlineRecoveryLevel != 0) resetOnlineRecoveryState("posizione in avanzamento")
-            return
-        }
+        if (stalledFor < ONLINE_STALL_THRESHOLD_MS) return
 
         // Se siamo passati a un'altra traccia riparte la catena da zero.
         // Il primo kick scatta SUBITO alla rilevazione (la soglia di stallo

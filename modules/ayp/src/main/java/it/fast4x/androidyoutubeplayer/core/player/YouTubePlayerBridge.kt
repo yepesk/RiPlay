@@ -9,6 +9,8 @@ import androidx.annotation.RestrictTo
 import it.fast4x.androidyoutubeplayer.core.player.listeners.YouTubePlayerListener
 import kotlinx.coroutines.flow.MutableStateFlow
 
+internal fun parseVideoLoadedFraction(fraction: String?): Float? =
+  fraction?.toFloatOrNull()?.takeIf { it.isFinite() && it in 0f..1f }
 
 /**
  * Bridge used for Javascript-Java communication.
@@ -167,13 +169,8 @@ class YouTubePlayerBridge(private val youTubePlayerOwner: YouTubePlayerBridgeCal
   }
 
   @JavascriptInterface
-  fun sendVideoLoadedFraction(fraction: String) {
-    val loadedFraction = try {
-      fraction.toFloat()
-    } catch (e: NumberFormatException) {
-      e.printStackTrace()
-      return
-    }
+  fun sendVideoLoadedFraction(fraction: String?) {
+    val loadedFraction = parseVideoLoadedFraction(fraction) ?: return
 
     mainThreadHandler.post {
       youTubePlayerOwner.listeners.forEach { it.onVideoLoadedFraction(youTubePlayerOwner.getInstance(), loadedFraction) }
