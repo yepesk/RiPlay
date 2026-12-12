@@ -18,8 +18,10 @@ import coil.request.ErrorResult
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.google.common.util.concurrent.ListenableFuture
+import it.fast4x.riplay.R
 import it.fast4x.riplay.commonutils.mediaSessionArtworkUrl
 import it.fast4x.riplay.commonutils.toThumbnail
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.guava.future
@@ -30,6 +32,17 @@ import androidx.core.graphics.drawable.toBitmap
 import coil.transform.Transformation
 import android.graphics.Color
 import android.graphics.RectF
+import java.net.UnknownHostException
+
+internal fun Throwable.containsUnknownHostException(): Boolean {
+    val visited = mutableSetOf<Throwable>()
+    var cause: Throwable? = this
+    while (cause != null && visited.add(cause)) {
+        if (cause is UnknownHostException) return true
+        cause = cause.cause
+    }
+    return false
+}
 
 suspend fun getBitmapFromUrl(context: Context, url: String): Bitmap {
     val loading = context.imageLoader
@@ -64,39 +77,47 @@ class BitmapLoader(
         scope.future(Dispatchers.IO) {
             val targetUrl = uri.toString().mediaSessionArtworkUrl(bitmapSize)
 
-            val result = context.imageLoader.execute(
-                ImageRequest.Builder(context)
-                    .data(targetUrl)
-                    .size(bitmapSize)
-                    .bitmapConfig(Bitmap.Config.ARGB_8888)
-                    .allowHardware(false) // Mantiene la bitmap software per Android Auto
-                    .diskCacheKey("media-session-artwork-v1:$targetUrl")
-                    .memoryCacheKey("media-session-artwork-v1:$bitmapSize:$targetUrl")
-                    .build()
-            )
-
-            // 1. GESTIONE ERRORI CORRETTA: Lanciamo l'eccezione originale senza annidarla
-            if (result is ErrorResult) {
-                throw result.throwable
-            }
-
-            // 2. ESTRAZIONE SICURA DELLA BITMAP: Evita il ClassCastException con i Drawable complessi
-            try {
-                val drawable = result.drawable
-                val bitmap = if (drawable is BitmapDrawable) {
-                    drawable.bitmap
-                } else {
-                    // Se Coil restituisce un CrossfadeDrawable o altro, lo convertiamo in modo sicuro in Bitmap
-                    drawable?.toBitmap(width = bitmapSize, height = bitmapSize, config = Bitmap.Config.ARGB_8888)
-                        ?: error("Drawable convertito è nullo")
-                }
-                Timber.d("MediaSession Artwork: host=%s actual=%dx%d target=%d", uri.host, bitmap.width, bitmap.height, bitmapSize)
-                bitmap
-            } catch (e: Exception) {
-                // Lanciamo l'eccezione nativa, ci penserà la coroutine a impacchettarla per Media3
+            val result = try {
+                context.imageLoader.execute(
+                    ImageRequest.Builder(context)
+                        .data(targetUrl)
+                        .size(bitmapSize)
+                        .bitmapConfig(Bitmap.Config.ARGB_8888)
+                        .allowHardware(false) // Mantiene la bitmap software per Android Auto
+                        .diskCacheKey("media-session-artwork-v1:$targetUrl")
+                        .memoryCacheKey("media-session-artwork-v1:$bitmapSize:$targetUrl")
+                        .build()
+                )
+            } catch (e: CancellationException) {
                 throw e
+            } catch (e: Exception) {
+                if (!e.containsUnknownHostException()) throw e
+                return@future fallbackArtworkBitmap(uri, e)
             }
+
+            if (result is ErrorResult) {
+                val error = result.throwable
+                if (!error.containsUnknownHostException()) throw error
+                return@future fallbackArtworkBitmap(uri, error)
+            }
+
+            val drawable = result.drawable
+            val bitmap = if (drawable is BitmapDrawable) {
+                drawable.bitmap
+            } else {
+                drawable?.toBitmap(width = bitmapSize, height = bitmapSize, config = Bitmap.Config.ARGB_8888)
+                    ?: error("Drawable converted to bitmap is null")
+            }
+            Timber.d("MediaSession Artwork: host=%s actual=%dx%d target=%d", uri.host, bitmap.width, bitmap.height, bitmapSize)
+            bitmap
         }
+
+    private fun fallbackArtworkBitmap(uri: Uri, error: Throwable): Bitmap {
+        Timber.w(error, "Media-session artwork DNS lookup failed for host=%s; using placeholder", uri.host)
+        return ContextCompat.getDrawable(context, R.drawable.music_album)
+            ?.toBitmap(width = bitmapSize, height = bitmapSize, config = Bitmap.Config.ARGB_8888)
+            ?: createBitmap(bitmapSize, bitmapSize)
+    }
 }
 
 class BitmapProvider(
