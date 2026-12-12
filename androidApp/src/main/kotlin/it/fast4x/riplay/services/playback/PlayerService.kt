@@ -421,6 +421,7 @@ class PlayerService : MediaLibraryService(),
 
     private var onlineListenedDurationMs = 0L
     private var lastOnlineMediaId: String? = null
+    @Volatile private var observedYouTubeVideoId: String? = null
     private var lastPlayNextTime = 0L
     private var debounceDelayMs = 2000L
     private var onlineEndHandledMediaId: String? = null
@@ -2932,14 +2933,30 @@ class PlayerService : MediaLibraryService(),
                 }
             }
 
+            override fun onVideoId(youTubePlayer: YouTubePlayer, videoId: String) {
+                super.onVideoId(youTubePlayer, videoId)
+                if (youTubePlayer !== _internalYouTubePlayer.value) return
+                observedYouTubeVideoId = videoId
+            }
+
             override fun onVideoDuration(youTubePlayer: YouTubePlayer, duration: Float) {
                 super.onVideoDuration(youTubePlayer, duration)
+                if (youTubePlayer !== _internalYouTubePlayer.value) return
                 if (duration <= 0f) return
+
+                val currentMediaId = exoPlayer.currentMediaItem?.mediaId
+                if (currentMediaId == null || observedYouTubeVideoId != currentMediaId) {
+                    Timber.d(
+                        "PlayerService ignoring stale YouTube duration videoId=$observedYouTubeVideoId " +
+                            "currentMediaId=$currentMediaId"
+                    )
+                    return
+                }
 
                 _currentDuration.value = duration
 
                 // FIX: conferma a HybridPlayer che il video è davvero dentro il player YT
-                hybridPlayer.markYouTubeVideoLoaded(exoPlayer.currentMediaItem?.mediaId)
+                hybridPlayer.markYouTubeVideoLoaded(currentMediaId)
 
                 updateDiscordPresence()
 

@@ -99,14 +99,12 @@ val Song.asMediaItem: MediaItem
     @UnstableApi
     get() {
 
-        Timber.d("createLocalDataSourceFactory Song.asMediaItem id=${this.id} mediaId=${this.mediaId} musicVaultState=${this.musicVaultState.name} musicVaultFileName ${this.musicVaultFileName}")
-
         // Risoluzione unica (Repository): content:// SAF, path assoluto o nome
         // nella cartella Vault. Evita di comporre a mano File(getOutputDir(), ...).
         val vaultUri = MusicVaultRepository.resolveMusicVaultUri(this)
         val vaultThumbnailUri = MusicVaultRepository.resolveThumbnailUri(this)
 
-        return MediaItem.Builder()
+        val mediaItem = MediaItem.Builder()
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(title)
@@ -151,6 +149,12 @@ val Song.asMediaItem: MediaItem
                 }
             )
             .build()
+
+        Timber.d(
+            "Song.asMediaItem songId=$id mediaItemId=${mediaItem.mediaId} " +
+                "musicVaultState=${musicVaultState.name} musicVaultFileName=$musicVaultFileName"
+        )
+        return mediaItem
     }
 
 /*
